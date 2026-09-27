@@ -27,7 +27,7 @@ from isaaclab.utils.noise import AdditiveGaussianNoiseCfg as Gnoise
 from isaaclab.utils.noise import AdditiveUniformNoiseCfg as Unoise
 from isaaclab_tasks.manager_based.manipulation.inhand.inhand_env_cfg import InHandObjectEnvCfg
 
-from isaaclab_flashsac.mdp import commands, events, rewards
+from isaaclab_flashsac.mdp import actions, commands, events, rewards
 from isaaclab_flashsac.mdp.obs import inhand
 
 from .assets import XHAND_RIGHT_CFG
@@ -128,11 +128,12 @@ class XHandRewardsCfg:
     # -- penalties
     # 100x upstream: at -2.5e-5 the velocity penalty cost 0.002 of a 69 return
     joint_vel_l2 = RewTerm(func=mdp.joint_vel_l2, weight=-2.5e-3)
-    # mechanical power ||tau * qdot||: -5e-3 was inert (0.03 of a 65 return), -0.5 froze the hand
-    # (joint speed median 0, success 0.01), so keep it between the two
-    joint_power = RewTerm(func=rewards.energy, weight=-0.1)
+    # mechanical power ||tau * qdot||: -0.05 cost 1.9 successes and -0.1 never learned at all
+    joint_power = RewTerm(func=rewards.energy, weight=-5e-3)
     action_l2 = RewTerm(func=mdp.action_l2, weight=-0.0001)
-    action_rate_l2 = RewTerm(func=mdp.action_rate_l2, weight=-0.01)
+    # the delta action's action is a joint velocity, so this term is what bounds the acceleration:
+    # 6.26 successes at -0.05, 6.63 at -0.1, 7.44 at -0.2
+    action_rate_l2 = RewTerm(func=mdp.action_rate_l2, weight=-0.2)
     # dropping the cube costs one success bonus; timeouts are not penalized
     object_away_penalty = RewTerm(
         func=mdp.is_terminated_term, weight=-250.0, params={"term_keys": "object_out_of_reach"}
@@ -225,11 +226,13 @@ class XHandReposeCubeEnvCfg(InHandObjectEnvCfg):
             "yaw": (-math.pi, math.pi),
         }
 
-        # -- action: upstream EMAJointPositionToLimits (absolute targets over the joint range).
-        # alpha 0.5 instead of upstream's 0.95: at 0.95 the target jumped up to 2.45 rad per 50 ms step,
-        # more than the 1.9 rad joint range, and the joints ran into their 14.4 rad/s ceiling. Integrating
-        # the command instead (POISE's delta action) never turned the cube: 30 configs, zero successes
-        self.actions.joint_pos.alpha = 0.5
+        # -- action: the command integrates the action (POISE), 0.4 rad per 50 ms control step.
+        # 7.44 successes per episode against 6.99 for absolute EMA targets, over a 43-config search.
+        # Step size peaks here: 4.82 at 0.2 rad, 6.26 at 0.4, 6.29 at 0.5, 5.79 at 0.9.
+        # ema_alpha smooths the command but lowers the endpoint (3.3 to 3.8 against 4.8 at step 0.2).
+        self.actions.joint_pos = actions.DeltaJointPositionActionCfg(
+            asset_name="robot", joint_names=[".*"], scale=0.4, max_command_lead=None, ema_alpha=None
+        )
 
 
 @configclass
